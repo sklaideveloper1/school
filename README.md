@@ -46,3 +46,7 @@ Never upload a backup file or any password. The `API_URL` is visible to visitors
 - Teacher: give classes like `6-A, 7-B`.
 - 5 wrong passwords lock a login for 5 minutes.
 - Forgot principal password: admin > Schools > **Passwords**.
+
+## Email OTP for the developer (online only)
+Admin > **Email OTP** > Switch on. Login then needs the password and a 6-digit code from your email.
+If you lose that email, delete the developer row in the **users** sheet and create the account again with the setup key.

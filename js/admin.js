@@ -1,7 +1,7 @@
 /* Developer panel: only for the software provider. */
 (function () {
   'use strict';
-  var U = UI, esc = U.esc, btn = U.btn, table = U.table, money = U.money, me, today;
+  var U = UI, esc = U.esc, btn = U.btn, table = U.table, money = U.money, me, today, otpEmail, canMail;
   U.setRole('devToken'); U.expired(showLogin);
 
   function showLogin() {
@@ -12,14 +12,21 @@
         U.authScreen('Developer setup', 'Create your developer account. This is done only once.', f, 'Create account',
           function (v) { return U.api('setupDev', v).then(function () { U.toast('Account created. Now log in.'); showLogin(); }); });
       } else U.authScreen('Developer Panel', 'Software provider login', [['username','Username'],['password','Password','password']], 'Log in',
-        function (v) { return U.api('login', v).then(function (r) { U.setToken(r.token); return start(); }); });
+        function (v) { return U.api('login', v).then(function (r) { if (r.otp) return showCode(r); U.setToken(r.token); return start(); }); });
     }, function () { document.body.innerHTML = '<p style="padding:20px">Cannot reach the database. Check API_URL in js/config.js.</p>'; });
+  }
+  function showCode(c) {
+    U.authScreen('Enter the code', 'A 6-digit code was sent to ' + c.to + '. It works for 5 minutes. Check Spam too.', [['code','Code']], 'Verify',
+      function (v) { return U.api('verifyOtp', { challenge: c.challenge, code: v.code.trim() }).then(function (r) { U.setToken(r.token); return start(); }); },
+      '<button type="button" id="back">Back to login</button>');
+    U.$('#back').onclick = showLogin;
+    var i = U.$('[name=code]'); i.inputMode = 'numeric'; i.maxLength = 6; i.autocomplete = 'one-time-code'; i.focus();
   }
   function start() {
     return U.api('me').then(function (r) {
-      me = r.user; today = r.today;
+      me = r.user; today = r.today; otpEmail = r.otpEmail; canMail = r.canMail;
       if (me.role !== 'developer') { U.setToken(''); showLogin(); return; }
-      U.shell('Developer Panel', me.name, [['home','Dashboard'],['schools','Schools'],['payments','Payments'],['news','Announcements'],['log','Activity log'],['backup','Backup']], function (t, v) { pages[t](v); });
+      U.shell('Developer Panel', me.name, [['home','Dashboard'],['schools','Schools'],['payments','Payments'],['news','Announcements'],['log','Activity log'],['backup','Backup'],['security','Email OTP']], function (t, v) { pages[t](v); });
     });
   }
   function head(title, extra) { return '<div class="bar"><h1>' + esc(title) + '</h1>' + (extra || '') + '</div>'; }
@@ -147,6 +154,26 @@
     U.api('dev.log').then(function (l) {
       v.innerHTML = head('Activity log (last 200)') + table([['Time', function (x) { return esc(new Date(x.time).toLocaleString('en-IN')); }], ['Who', function (x) { return esc(x.who); }], ['Action', function (x) { return esc(x.action); }]], l);
     }, function () {});
+  };
+
+  pages.security = function (v) {
+    v.innerHTML = head('Email OTP') + '<div class="card">' + (!canMail ? '<p>Email OTP works only in online mode (with Google Script).</p>' :
+      otpEmail ? '<p>' + U.badge('Active') + ' At login, a code is sent to <strong>' + esc(otpEmail) + '</strong>.</p><p>' + btn('Change email', 'on', '', 'primary') + ' ' + btn('Switch off', 'off', '', 'danger') + '</p>' :
+      '<p>Add your email. After this, login needs your password and a code from your email.</p><p>' + btn('Switch on', 'on', '', 'primary') + '</p>') + '</div>';
+    U.actions(v, {
+      on: function () {
+        U.form('Send a test code', [['email','Your email','email'],['password','Your password','password']], { email: otpEmail }, function (val) {
+          return U.api('dev.emailStart', val).then(function (c) {
+            setTimeout(function () {
+              U.form('Enter the code sent to ' + c.to, [['code','6-digit code']], {}, function (x) {
+                return U.api('dev.emailConfirm', { challenge: c.challenge, code: x.code.trim() }).then(function () { otpEmail = val.email.trim().toLowerCase(); U.toast('Email OTP is on.'); pages.security(v); });
+              });
+            }, 0);
+          });
+        });
+      },
+      off: function () { U.form('Switch off email OTP', [['password','Your password','password']], {}, function (val) { return U.api('dev.emailOff', val).then(function () { otpEmail = ''; pages.security(v); }); }); }
+    });
   };
 
   pages.backup = function (v) {

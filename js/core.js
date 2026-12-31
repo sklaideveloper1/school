@@ -101,13 +101,46 @@ var SchoolCore = (function () {
         if (u.role === 'parent' && !sch.features.parents) fail('Parent login is not switched on for this school.');
       }
       u.fails = 0; put('users', u);
-      all('sessions').filter(function (s) { return s.expires < env.now(); }).forEach(function (s) { del('sessions', s.id); });
+      if (u.role === 'developer' && u.email && env.sendMail) return sendCode(u, u.email, 'login');
+      clearOld();
+      return { token: newSession(u) };
+    }
+    function clearOld() { all('sessions').filter(function (s) { return s.expires < env.now(); }).forEach(function (s) { del('sessions', s.id); });
+    }
+    function newSession(u) {
       var token = env.uid() + env.uid();
-      put('sessions', { id: sha256(token), schoolId: schoolId, userId: u.id, expires: env.now() + 12 * 3600000 });
-      return { token: token };
+      put('sessions', { id: sha256(token), schoolId: u.schoolId, userId: u.id, expires: env.now() + 12 * 3600000 });
+      return token;
+    }
+
+    /* ---------- email OTP (developer, online only) ---------- */
+    function sendCode(u, email, purpose) {
+      clearOld();
+      var old = all('sessions').filter(function (s) { return s.otpFor === u.id; });
+      if (old.some(function (s) { return env.now() - s.sent < 60000; })) fail('A code was just sent. Wait one minute and try again.');
+      old.forEach(function (s) { del('sessions', s.id); });
+      var challenge = env.uid() + env.uid(), code = ('00000' + (parseInt(sha256(env.uid() + env.uid()).slice(0, 8), 16) % 1000000)).slice(-6);
+      put('sessions', { id: sha256(challenge), kind: 'otp', purpose: purpose, otpFor: u.id, email: email, code: sha256(challenge + code), tries: 0, sent: env.now(), expires: env.now() + 300000 });
+      env.sendMail(email, 'School Manager code: ' + code, 'Your code is ' + code + '. It works for 5 minutes.\n\nIf you did not try to log in, change your password now.');
+      return { otp: true, challenge: challenge, to: email.replace(/^(.{2})[^@]*/, '$1***') };
+    }
+    function checkCode(d, purpose) {
+      var r = get('sessions', sha256(String(d.challenge || '')));
+      if (!r || r.kind !== 'otp' || r.purpose !== purpose || r.expires < env.now()) fail('The code has expired. Start again.');
+      if (sha256(String(d.challenge) + str(d.code, 10)) !== r.code) {
+        r.tries++; if (r.tries >= 5) del('sessions', r.id); else put('sessions', r);
+        fail(r.tries >= 5 ? 'Too many wrong codes. Start again.' : 'Wrong code.');
+      }
+      del('sessions', r.id); return r;
+    }
+    function verifyOtp(d) {
+      var r = checkCode(d, 'login'), u = get('users', r.otpFor);
+      if (!u || u.active === false) fail('Login not allowed.');
+      return { token: newSession(u) };
     }
     def('me', EVERY, null, function (d, me, sc) {
       var out = { user: publicUser(me), today: today(), features: FEATURES };
+      if (me.role === 'developer') { out.otpEmail = me.email || ''; out.canMail = !!env.sendMail; }
       if (sc) { out.school = sc; out.children = me.role === 'parent' ? myStudents(me) : []; }
       return out;
     });
@@ -118,6 +151,18 @@ var SchoolCore = (function () {
     });
 
     /* ---------- developer panel ---------- */
+    function checkPassword(me, pw) { if (hashPw(String(pw || ''), me.salt) !== me.hash) fail('Password is wrong.'); }
+    def('dev.emailStart', DEV, null, function (d, me) {
+      if (!env.sendMail) fail('Email OTP works only in online mode.');
+      checkPassword(me, d.password);
+      var email = str(d.email, 80).toLowerCase(); if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) fail('Enter a correct email address.');
+      return sendCode(me, email, 'email');
+    });
+    def('dev.emailConfirm', DEV, null, function (d, me) {
+      var r = checkCode(d, 'email'); if (r.otpFor !== me.id) fail('Start again.');
+      me.email = r.email; put('users', me); log(me, 'Switched on email OTP'); return {};
+    });
+    def('dev.emailOff', DEV, null, function (d, me) { checkPassword(me, d.password); me.email = ''; put('users', me); log(me, 'Switched off email OTP'); return {}; });
     function schoolRow(s) {
       var days = Math.round((Date.parse(s.expiry) - Date.parse(today())) / 86400000);
       var paid = all('payments').filter(function (p) { return p.schoolId === s.id; }).reduce(function (a, p) { return a + p.amount; }, 0);
@@ -392,9 +437,10 @@ var SchoolCore = (function () {
       if (action === 'info') return info();
       if (action === 'setupDev') return setupDev(data);
       if (action === 'login') return login(data);
+      if (action === 'verifyOtp') return verifyOtp(data);
       var a = A.hasOwnProperty(action) ? A[action] : null; if (!a) fail('Unknown action.');
       var ses = token ? get('sessions', sha256(token)) : null;
-      var me = ses && ses.expires > env.now() ? get('users', ses.userId) : null;
+      var me = ses && !ses.kind && ses.expires > env.now() ? get('users', ses.userId) : null;
       if (!me || me.active === false) fail('SESSION: Please log in again.');
       if (a.roles.indexOf(me.role) < 0) fail('You do not have permission for this.');
       var sc = null;
